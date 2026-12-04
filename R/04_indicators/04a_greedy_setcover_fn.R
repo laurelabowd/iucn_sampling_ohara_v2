@@ -181,6 +181,10 @@ greedy_setcover <- function(year, taxon, cfg = config, params = sampling_params,
     .progress_msg(progress, "verbose", glue("    batch {n_batches}: {n_selected} cells selected, ",
                   "{nrow(remaining[cells_needed > 0])} species still short"))
 
+    ### Drop selected cells so they cannot be re-picked (and re-credited) in later batches.
+    ### This was in the original pipeline but had been dropped in revisions
+    edges <- fsubset(edges, !h3_index %in% batch_cells)
+
     ### Remove satisfied species edges for next iteration (prune the edge table).
     satisfied <- remaining[cells_needed <= 0, species]
     if (length(satisfied) > 0) edges <- fsubset(edges, !species %in% satisfied)
