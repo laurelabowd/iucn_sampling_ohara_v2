@@ -134,7 +134,14 @@ ggplot() +
 cons_ids <- st_read(cons_areas_hex_path(config), quiet = TRUE)$h3_index
 pu$cons_area <- as.integer(pu$h3_index %in% cons_ids)
 
-### `targets` = greedy species summary (has cons_frac_range)
+### `targets` = greedy species summary (has cons_frac_range); read from the
+### greedy outputs, so run the greedy set cover first
+targets <- lapply(config$taxa, function(t) {
+  file.path(taxon_output_dir(t, config), "sampling_optimized", config$focal_year,
+            "greedy_species_summary.csv") |>
+    read_csv(show_col_types = FALSE)
+}) |> bind_rows()
+
 cons_target <- median(targets$cons_frac_range)
 # cons_min is the minimum number of hexagons that must be selected
 cons_min <- ceiling(cons_target * nrow(selected))
@@ -155,7 +162,7 @@ selected_cons <- soln_cons |>
   dplyr::mutate(n_species = rowSums(dplyr::pick(dplyr::all_of(spp))))
 
 cat("hexagons selected (conservation-balanced):", nrow(selected_cons), "\n")
-cat("conservation share: unconstrained", round(mean(selected$cons_area), 3),
+cat("conservation share: unconstrained", round(mean(pu$cons_area[pu$h3_index %in% selected$h3_index]), 3),
     "| balanced", round(mean(selected_cons$cons_area), 3),
     "| target", round(cons_target, 3), "\n")
 
@@ -188,6 +195,15 @@ ggplot() +
 ### Compare the greedy and conservation-balanced prioritizr solutions. 
 
 library(dplyr)
+
+### Greedy selections from the per-taxon greedy outputs
+### (run run_greedy_setcover() first)
+greedy_n <- lapply(config$taxa, function(t) {
+  file.path(taxon_output_dir(t, config), "sampling_optimized", config$focal_year,
+            "greedy_selected_cells.csv") |>
+    read_csv(show_col_types = FALSE) |>
+    mutate(taxon = t)
+}) |> bind_rows()
 
 cmp <- tibble(h3_index = union(greedy_n$h3_index, selected_cons$h3_index)) |>
   mutate(
@@ -264,7 +280,7 @@ solve_taxon <- function(t) {
 by_taxon_soln <- lapply(setNames(config$taxa, config$taxa), solve_taxon)
 
 ### Size and conservation share vs greedy (distinct cells), per taxon
-purrr::imap(by_taxon_soln, \(r, t) {
+summary <- purrr::imap(by_taxon_soln, \(r, t) {
   g <- dplyr::filter(greedy_n, taxon == t)
   tibble(
     taxon = t,
@@ -278,4 +294,38 @@ purrr::imap(by_taxon_soln, \(r, t) {
   )
 }) |>
   dplyr::bind_rows()
+
+### Greedy vs conservation-balanced prioritizr, per taxon (same style as section 7)
+plot_taxon_comparison <- function(t) {
+  r <- by_taxon_soln[[t]]
+  prio_ids <- r$balanced$h3_index[r$balanced$solution_1 == 1]
+  greedy_ids <- greedy_n$h3_index[greedy_n$taxon == t]
+
+  cmp_t <- tibble(h3_index = union(greedy_ids, prio_ids)) |>
+    mutate(
+      greedy = h3_index %in% greedy_ids,
+      optimal = h3_index %in% prio_ids,
+      group = case_when(greedy & optimal ~ "Both",
+                        greedy ~ "Greedy only",
+                        TRUE ~ "prioritizr only")
+    )
+
+  cmp_hex_t <- hex |>
+    left_join(cmp_t, by = "h3_index") |>
+    filter(!is.na(group))
+
+  ggplot() +
+    geom_sf(data = r$balanced, fill = "grey90", color = NA) +
+    geom_sf(data = cmp_hex_t, aes(fill = factor(group)), color = NA) +
+    scale_fill_viridis_d(name = "Group") +
+    geom_sf(data = filter(r$pu, cons_area == 1), fill = NA, color = "grey30", linewidth = 0.1) +
+    theme_void() +
+    theme(legend.position = "bottom",
+          plot.title = element_text(hjust = 0.5)) +
+    labs(title = paste("Comparison:", t))
+}
+
+plot_taxon_comparison("reptile")
+
+plot_taxon_comparison("mammal")
 
