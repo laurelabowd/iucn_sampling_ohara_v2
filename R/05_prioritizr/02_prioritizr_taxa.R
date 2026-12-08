@@ -122,6 +122,8 @@ solve_taxon <- function(t) {
   pu_t <- pu_t[rowSums(pu_t[, ..spp_t]) > 0]
   # prioritizr takes a plain data.frame of planning units
   pu_t <- as.data.frame(pu_t)
+  # problem() requires a positive-integer "id" column
+  pu_t$id <- seq_len(nrow(pu_t))
 
   avail_t <- colSums(pu_t[, spp_t, drop = FALSE])
   rel_t <- pmin(deficits$cells_needed[match(spp_t, deficits$species)] / avail_t, 1)
@@ -136,18 +138,25 @@ solve_taxon <- function(t) {
   }
 
   # Unconstrained minimum set, solved only to size the conservation constraint
-  n_u <- sum(solve(base())$solution_1)
+  t_u <- system.time(n_u <- sum(solve(base())$solution_1))
 
   cons_target_t <- median(targets[taxon == t, cons_frac_range], na.rm = TRUE)
   cons_min_t <- ceiling(cons_target_t * n_u)
 
-  soln_c <- solve(
-    base() |> add_linear_constraints(threshold = cons_min_t, sense = ">=",
-                                     data = pu_t$cons_area)
+  t_c <- system.time(
+    soln_c <- solve(
+      base() |> add_linear_constraints(threshold = cons_min_t, sense = ">=",
+                                       data = pu_t$cons_area)
+    )
   )
+  message(sprintf("%s: unconstrained %.1fs, balanced %.1fs (elapsed)",
+                  t, t_u[["elapsed"]], t_c[["elapsed"]]))
+
+  balanced <- as.data.table(soln_c)
 
   list(taxon = t, spp = spp_t, cons_target = cons_target_t,
-       n_unconstrained = n_u, cons_min = cons_min_t, balanced = as.data.table(soln_c))
+       n_unconstrained = n_u, cons_min = cons_min_t, balanced = balanced,
+       secs_unconstrained = t_u[["elapsed"]], secs_balanced = t_c[["elapsed"]])
 }
 
 by_taxon_soln <- lapply(setNames(config$taxa, config$taxa), solve_taxon)
@@ -188,6 +197,16 @@ plot_taxon_comparison <- function(t) {
   prio_hex <- hex[hex$h3_index %in% r$balanced$h3_index, ]
   cons_hex <- hex[hex$h3_index %in% r$balanced$h3_index[r$balanced$cons_area == 1], ]
 
+  # Drop hexes straddling the antimeridian; they render as global-width stripes
+  drop_dateline <- function(x) {
+    w <- vapply(sf::st_geometry(x),
+                \(g) diff(sf::st_bbox(g)[c("xmin", "xmax")]), numeric(1))
+    x[w < 180, ]
+  }
+  prio_hex <- drop_dateline(prio_hex)
+  cmp_hex_t <- drop_dateline(cmp_hex_t)
+  cons_hex <- drop_dateline(cons_hex)
+
   ggplot() +
     geom_sf(data = prio_hex, fill = "grey90", color = NA) +
     geom_sf(data = cmp_hex_t, aes(fill = factor(group)), color = NA) +
@@ -199,7 +218,6 @@ plot_taxon_comparison <- function(t) {
     labs(title = paste("Comparison:", t))
 }
 
-plot_taxon_comparison("reptile")
+plot_taxon_comparison("cone_snails")
 
-plot_taxon_comparison("mammal")
-
+plot_taxon_comparison("lobsters")
