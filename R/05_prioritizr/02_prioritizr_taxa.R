@@ -39,6 +39,7 @@ edges <- lapply(config$taxa, function(t) {
 deficits <- lapply(config$taxa, function(t) {
   read_csv(sc[[t]]$undersamp_spp_out, show_col_types = FALSE) |> mutate(taxon = t)
 }) |> bind_rows() |>
+  # cells needed is rounded up to nearest whole number
   mutate(cells_needed = ceiling(cells_needed))
 
 spp <- deficits$species
@@ -56,7 +57,7 @@ cons_ids <- st_read(cons_areas_hex_path(config), quiet = TRUE)$h3_index
 pu <- as.data.table(edges)[, .(h3_index, species, pres_abs)] |>
   unique() |>
   dcast(h3_index ~ species, value.var = "pres_abs", fill = 0)
-pu <- pu[h3_index %in% hex$h3_index]
+#pu <- pu[h3_index %in% hex$h3_index]
 pu[, cons_area := as.integer(h3_index %in% cons_ids)]
 
 ### cost = 1 per hexagon, so minimising cost == minimising the hexagon count
@@ -112,7 +113,8 @@ greedy_n <- lapply(config$taxa, function(t) {
 ### Mirrors the greedy run, which solves each taxon separately. For each taxon:
 ### a conservation-balanced minimum set requiring at least
 ### ceiling(taxon cons_target * size of the unconstrained minimum set) conservation
-### hexes. The unconstrained set is solved only to get that size.
+### hexes. The unconstrained set (no conservation constraints) is solved only to get 
+### that size.
 
 solve_taxon <- function(t) {
   spp_t <- deficits$species[deficits$taxon == t]
@@ -137,10 +139,13 @@ solve_taxon <- function(t) {
       add_highs_solver(gap = 0, verbose = FALSE)
   }
 
-  # Unconstrained minimum set, solved only to size the conservation constraint
+  # Unconstrained minimum set (no conservation constraints)
+  # solved only to size the conservation constraint (finds number of hexagons)
   t_u <- system.time(n_u <- sum(solve(base())$solution_1))
 
   cons_target_t <- median(targets[taxon == t, cons_frac_range], na.rm = TRUE)
+  # Multiply the unconstrained minimum set size by the taxon's conservation target
+  # This is the minimum number of conservation hexes the solution must include
   cons_min_t <- ceiling(cons_target_t * n_u)
 
   t_c <- system.time(
