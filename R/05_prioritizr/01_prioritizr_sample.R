@@ -95,6 +95,12 @@ prob <- problem(pu, features = spp, cost_column = "cost") |>
 
 soln <- solve(prob)
 
+### Test out add_boundary_penalties()
+prob_bound <- prob |>
+  add_boundary_penalties(penalty = -0.5, edge_factor = 0.5)
+
+soln_bound <- solve(prob_bound)
+
 ### ---------------------------------------------------------------------------
 ### 5. Results
 ### ---------------------------------------------------------------------------
@@ -118,6 +124,28 @@ ggplot() +
   scale_fill_viridis_d(name = "Species in selected cells") +
   #geom_sf(data = pu %>% filter(cons_area == 1), fill = NA, color = "grey30", linewidth = 0.1) +
   theme_void() +
+  theme(legend.position = "bottom")
+
+selected_bound <- soln_bound |>
+  dplyr::filter(solution_1 == 1) |>
+  dplyr::mutate(n_species = rowSums(dplyr::pick(dplyr::all_of(spp))))
+
+cat("sparse hexagons selected (prioritizr, optimal):", nrow(selected_bound), "\n")
+
+### confirm every species target is met
+eval_target_coverage_summary(prob_bound, soln_bound[, "solution_1"])
+
+### time spent solving: 100x more time than no boundary penalty
+print(attr(soln_bound, "runtime"))
+
+## Plot
+ggplot() +
+  geom_sf(data = soln_bound, fill = "grey90", color = NA) +
+  geom_sf(data = selected_bound, aes(fill = factor(n_species)), color = NA) +
+  scale_fill_viridis_d(name = "Species in selected cells") +
+  #geom_sf(data = pu %>% filter(cons_area == 1), fill = NA, color = "grey30", linewidth = 0.1) +
+  theme_void() +
+  labs(title = "Boundary penalty: -0.5") +
   theme(legend.position = "bottom")
 
 ### ---------------------------------------------------------------------------
@@ -156,8 +184,13 @@ prob_cons <- problem(pu, features = spp, cost_column = "cost") |>
   add_highs_solver(gap = 0, verbose = TRUE)
 
 soln_cons <- solve(prob_cons)
+soln_cons_bound <- solve(prob_cons |> add_boundary_penalties(penalty = -1, edge_factor = 0.5))
 
 selected_cons <- soln_cons |>
+  dplyr::filter(solution_1 == 1) |>
+  dplyr::mutate(n_species = rowSums(dplyr::pick(dplyr::all_of(spp))))
+
+selected_cons_bound <- soln_cons_bound |>
   dplyr::filter(solution_1 == 1) |>
   dplyr::mutate(n_species = rowSums(dplyr::pick(dplyr::all_of(spp))))
 
@@ -178,6 +211,16 @@ ggplot() +
   theme(legend.position = "bottom",
         plot.title = element_text(hjust = 0.5)) +
         labs(title = "Conservation-balanced solution")
+
+ggplot() +
+  geom_sf(data = soln_cons_bound, fill = "grey90", color = NA) +
+  geom_sf(data = selected_cons_bound, aes(fill = factor(n_species)), color = NA) +
+  geom_sf(data = pu %>% filter(cons_area == 1), fill = NA, color = "grey30", linewidth = 0.1) +
+  scale_fill_viridis_d(name = "Species in selected cells") +
+  theme_void() +
+  theme(legend.position = "bottom",
+        plot.title = element_text(hjust = 0.5)) +
+        labs(title = "Conservation-balanced solution - boundary penalty -1")
 
 ggplot() +
   geom_sf(data = soln, fill = "grey90", color = NA) +
@@ -270,7 +313,7 @@ solve_taxon <- function(t) {
   cons_min_t <- ceiling(cons_target_t * n_u)
   soln_c <- solve(
     base() |> add_linear_constraints(threshold = cons_min_t, sense = ">=",
-                                     data = pu_t$cons_area)
+                                     data = pu_t$cons_area) 
   )
 
   list(taxon = t, spp = spp_t, pu = pu_t, cons_target = cons_target_t,
@@ -329,3 +372,118 @@ plot_taxon_comparison("reptile")
 
 plot_taxon_comparison("mammal")
 
+### ---------------------------------------------------------------------------
+### 9. Add boundary penalty to taxon run 
+### ---------------------------------------------------------------------------
+### Prioritizr by taxon with boundary penalty
+
+solve_taxon_bound <- function(t) {
+  spp_t <- deficits$species[deficits$taxon == t]
+
+  # Keep only this taxon's species and hexes that are candidates for any of them
+  pu_t <- pu |>
+    dplyr::select(h3_index, dplyr::all_of(spp_t), cost, cons_area)
+  pu_t <- pu_t[rowSums(sf::st_drop_geometry(pu_t)[, spp_t, drop = FALSE]) > 0, ]
+
+  avail_t <- colSums(sf::st_drop_geometry(pu_t)[, spp_t, drop = FALSE])
+  rel_t <- pmin(deficits$cells_needed[match(spp_t, deficits$species)] / avail_t, 1)
+
+  base <- function() {
+    problem(pu_t, features = spp_t, cost_column = "cost") |>
+      add_min_set_objective() |>
+      add_relative_targets(rel_t) |>
+      add_binary_decisions() |>
+      add_boundary_penalties(penalty = -0.5, edge_factor = 0.5) |>
+      add_highs_solver(gap = 0, verbose = FALSE)
+  }
+
+  soln_u <- solve(base())
+  n_u <- sum(soln_u$solution_1)
+
+  cons_target_t <- median(targets$cons_frac_range[targets$taxon == t])
+  cons_min_t <- ceiling(cons_target_t * n_u)
+  soln_b <- solve(
+    base() |> add_linear_constraints(threshold = cons_min_t, sense = ">=",
+                                     data = pu_t$cons_area) %>% 
+      add_boundary_penalties(penalty = -0.5, edge_factor = 0.5)
+  )
+
+  list(taxon = t, spp = spp_t, pu = pu_t, cons_target = cons_target_t,
+       unconstrained = soln_u, boundary = soln_b)
+}
+
+by_taxon_soln_bound <- lapply(setNames(config$taxa, config$taxa), solve_taxon_bound)
+
+### Boundary vs greedy (distinct cells), per taxon
+summary <- purrr::imap(by_taxon_soln_bound, \(r, t) {
+  g <- dplyr::filter(greedy_n, taxon == t)
+  tibble(
+    taxon = t,
+    greedy_cells = dplyr::n_distinct(g$h3_index),
+    greedy_cons_share = mean(g$cons_area),
+    unconstrained_cells = sum(r$unconstrained$solution_1),
+    unconstrained_cons_share = mean(r$unconstrained$cons_area[r$unconstrained$solution_1 == 1]),
+    boundary_cells = sum(r$boundary$solution_1),
+    boundary_cons_share = mean(r$boundary$cons_area[r$boundary$solution_1 == 1]),
+    cons_target = r$cons_target
+  )
+}) |>
+  dplyr::bind_rows()
+
+### Prioritizr by-taxon results only (no greedy comparison)
+### Selected hexes from the conservation-balanced solution, colored by the
+### number of the taxon's species present in each hex
+plot_taxon_solution <- function(t) {
+  r <- by_taxon_soln[[t]]
+  s <- r$balanced
+  sel <- s[s$solution_1 == 1, ]
+  sel$n_species <- rowSums(sf::st_drop_geometry(sel)[, r$spp, drop = FALSE] > 0)
+
+  ggplot() +
+    geom_sf(data = s, fill = "grey90", color = NA) +
+    geom_sf(data = sel, aes(fill = factor(n_species)), color = NA) +
+    scale_fill_viridis_d(name = "Number of species") +
+    geom_sf(data = filter(r$pu, cons_area == 1), fill = NA, color = "grey30", linewidth = 0.1) +
+    theme_void() +
+    theme(legend.position = "bottom",
+          plot.title = element_text(hjust = 0.5)) +
+    labs(title = paste("prioritizr (balanced):", t))
+}
+
+plot_taxon_solution("reptile")
+
+plot_taxon_solution("mammal")
+
+
+plot_taxon_comparison_bound <- function(t) {
+  r <- by_taxon_soln_bound[[t]]
+  prio_ids <- r$boundary$h3_index[r$boundary$solution_1 == 1]
+  greedy_ids <- greedy_n$h3_index[greedy_n$taxon == t]
+
+  cmp_t <- tibble(h3_index = union(greedy_ids, prio_ids)) |>
+    mutate(
+      greedy = h3_index %in% greedy_ids,
+      optimal = h3_index %in% prio_ids,
+      group = case_when(greedy & optimal ~ "Both",
+                        greedy ~ "Greedy only",
+                        TRUE ~ "prioritizr only: -0.5 boundary")
+    )
+
+  cmp_hex_t <- hex |>
+    left_join(cmp_t, by = "h3_index") |>
+    filter(!is.na(group))
+
+  ggplot() +
+    geom_sf(data = r$boundary, fill = "grey90", color = NA) +
+    geom_sf(data = cmp_hex_t, aes(fill = factor(group)), color = NA) +
+    scale_fill_viridis_d(name = "Group") +
+    geom_sf(data = filter(r$pu, cons_area == 1), fill = NA, color = "grey30", linewidth = 0.1) +
+    theme_void() +
+    theme(legend.position = "bottom",
+          plot.title = element_text(hjust = 0.5)) +
+    labs(title = paste("Comparison:", t))
+}
+
+plot_taxon_comparison_bound("reptile")
+
+plot_taxon_comparison_bound("mammal")
