@@ -91,13 +91,14 @@ prob <- problem(pu, features = spp, cost_column = "cost") |>
   add_min_set_objective() |>
   add_relative_targets(rel_targets) |>
   add_binary_decisions() |>
-  add_highs_solver(gap = 0, verbose = TRUE)
+  add_highs_solver(gap = 0.2, verbose = TRUE)
 
 soln <- solve(prob)
 
 ### Test out add_boundary_penalties()
 prob_bound <- prob |>
-  add_boundary_penalties(penalty = -0.5, edge_factor = 0.5)
+  add_boundary_penalties(penalty = -0.5, edge_factor = 0.5) |>
+  add_shuffle_portfolio(number_solutions = 3)
 
 soln_bound <- solve(prob_bound)
 
@@ -126,14 +127,22 @@ ggplot() +
   theme_void() +
   theme(legend.position = "bottom")
 
-selected_bound <- soln_bound |>
+selected_bound_sol1 <- soln_bound |>
   dplyr::filter(solution_1 == 1) |>
+  dplyr::mutate(n_species = rowSums(dplyr::pick(dplyr::all_of(spp))))
+
+selected_bound_sol2 <- soln_bound |>
+  dplyr::filter(solution_2 == 1) |>
+  dplyr::mutate(n_species = rowSums(dplyr::pick(dplyr::all_of(spp))))
+
+selected_bound_sol3 <- soln_bound |>
+  dplyr::filter(solution_3 == 1) |>
   dplyr::mutate(n_species = rowSums(dplyr::pick(dplyr::all_of(spp))))
 
 cat("sparse hexagons selected (prioritizr, optimal):", nrow(selected_bound), "\n")
 
 ### confirm every species target is met
-eval_target_coverage_summary(prob_bound, soln_bound[, "solution_1"])
+eval_target_coverage_summary(prob_bound, soln_bound[, "solution_"])
 
 ### time spent solving: 100x more time than no boundary penalty
 print(attr(soln_bound, "runtime"))
@@ -141,11 +150,32 @@ print(attr(soln_bound, "runtime"))
 ## Plot
 ggplot() +
   geom_sf(data = soln_bound, fill = "grey90", color = NA) +
-  geom_sf(data = selected_bound, aes(fill = factor(n_species)), color = NA) +
+  geom_sf(data = selected_bound_sol1, aes(fill = factor(n_species)), color = NA) +
   scale_fill_viridis_d(name = "Species in selected cells") +
   #geom_sf(data = pu %>% filter(cons_area == 1), fill = NA, color = "grey30", linewidth = 0.1) +
   theme_void() +
-  labs(title = "Boundary penalty: -0.5") +
+  labs(title = "Boundary penalty: -0.5",
+       subtitle = "Solution 1") +
+  theme(legend.position = "bottom")
+
+ggplot() +
+  geom_sf(data = soln_bound, fill = "grey90", color = NA) +
+  geom_sf(data = selected_bound_sol2, aes(fill = factor(n_species)), color = NA) +
+  scale_fill_viridis_d(name = "Species in selected cells") +
+  #geom_sf(data = pu %>% filter(cons_area == 1), fill = NA, color = "grey30", linewidth = 0.1) +
+  theme_void() +
+  labs(title = "Boundary penalty: -0.5",
+       subtitle = "Solution 2") +
+  theme(legend.position = "bottom")
+
+ggplot() +
+  geom_sf(data = soln_bound, fill = "grey90", color = NA) +
+  geom_sf(data = selected_bound_sol3, aes(fill = factor(n_species)), color = NA) +
+  scale_fill_viridis_d(name = "Species in selected cells") +
+  #geom_sf(data = pu %>% filter(cons_area == 1), fill = NA, color = "grey30", linewidth = 0.1) +
+  theme_void() +
+  labs(title = "Boundary penalty: -0.5",
+       subtitle = "Solution 3") +
   theme(legend.position = "bottom")
 
 ### ---------------------------------------------------------------------------
